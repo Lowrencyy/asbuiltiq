@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from "react";
-import type { ExportType } from "../page";
+import { useRouter } from "next/navigation";
+import type { ExportType } from "../lib/utils";
 
 const STEPS = ["Load Plan", "Reading", "Review"];
 
@@ -11,8 +12,16 @@ interface Props {
 }
 
 export default function Header({ step, onBack, exporting, onExport }: Props) {
+  const router = useRouter();
   const [showExportMenu, setShowExportMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const handleLogout = async () => {
+    await fetch("/api/auth/logout", { method: "POST" });
+    localStorage.removeItem("tvantage_user");
+    localStorage.removeItem("tvantage_api_token");
+    router.push("/login");
+  };
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -205,6 +214,20 @@ export default function Header({ step, onBack, exporting, onExport }: Props) {
           )}
         </div>
       )}
+
+      {/* Logout */}
+      <button
+        onClick={handleLogout}
+        title="Sign out"
+        className="ml-2 flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-muted
+          hover:text-red-600 hover:bg-red-50 rounded-lg border border-transparent
+          hover:border-red-200 transition-colors"
+      >
+        <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/>
+        </svg>
+        Sign out
+      </button>
     </header>
   );
 }

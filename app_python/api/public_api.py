@@ -879,7 +879,10 @@ def bulk_post():
     # ── Build cable spans (pole_spans) ────────────────────────────────────────
     pole_spans = []
     dxf_path = pipeline_state.get("dxf_path")
+    # Spans passed directly from the frontend (e.g. from DxfViewer cable span state)
+    client_spans = body.get("cable_spans", [])
 
+    built_from_dxf = False
     if dxf_path:
         try:
             # Get helper functions from app config
@@ -896,6 +899,9 @@ def bulk_post():
                 if cable_layer:
                     spans = build_fn(doc, cable_layer)
                     spans = assign_fn(spans, pipeline_state.get("results", []))
+                    built_from_dxf = True
+                else:
+                    print(f"[bulk] No cable layer found in DXF — will use client-provided spans ({len(client_spans)})")
 
                     # Track pole pairs to generate unique span codes
                     pole_pair_counts = {}
@@ -942,7 +948,35 @@ def bulk_post():
                         )
         except Exception as e:
             # Log but continue - spans are optional
-            print(f"[bulk] Warning: Could not build cable spans: {e}")
+            print(f"[bulk] Warning: Could not build cable spans from DXF: {e}")
+
+    # ── Fallback: use client-provided spans if DXF gave nothing ──────────────
+    if not built_from_dxf and not pole_spans and client_spans:
+        print(f"[bulk] Using {len(client_spans)} client-provided spans as fallback")
+        pole_pair_counts = {}
+        for span in client_spans:
+            from_pole = span.get("from_pole")
+            to_pole = span.get("to_pole")
+            if not from_pole or not to_pole or from_pole == to_pole:
+                continue
+            if from_pole not in pole_code_map or to_pole not in pole_code_map:
+                print(f"[bulk] Skipping client span: {from_pole}↔{to_pole} — pole not in map")
+                continue
+            from_code = pole_code_map[from_pole]
+            to_code = pole_code_map[to_pole]
+            pole_pair = tuple(sorted([from_code, to_code]))
+            occurrence = pole_pair_counts.get(pole_pair, 0) + 1
+            pole_pair_counts[pole_pair] = occurrence
+            pole_span_code = f"{node_id}-{from_code}-{to_code}" if occurrence == 1 else f"{node_id}-{from_code}-{to_code}-{occurrence}"
+            pole_spans.append({
+                "from_pole_code": from_code,
+                "to_pole_code": to_code,
+                "pole_span_code": pole_span_code,
+                "length_meters": span.get("meter_value", 0) or 0,
+                "runs": span.get("cable_runs", 1),
+                "expected_cable": span.get("meter_value", 0) or 0,
+            })
+        print(f"[bulk] Built {len(pole_spans)} spans from client data")
 
     # ── Calculate equipment counts from SCAN_STATE ────────────────────────────
     equipment_counts = {"amplifier": 0, "extender": 0, "tsc": 0}

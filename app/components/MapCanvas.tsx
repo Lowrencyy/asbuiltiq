@@ -2,8 +2,7 @@
 
 import { useRef, useEffect, useCallback } from "react";
 import type { DigitResult, Segment, FilterMode } from "../types";
-// --- NEW: Import the math utility from page.tsx (adjust path if necessary) ---
-import { isPointInPolygon } from "../page";
+import { isPointInPolygon } from "../lib/utils";
 
 interface BoundaryPoint {
   x: number;
@@ -31,6 +30,7 @@ interface Props {
   // --- NEW: Boundary Props ---
   boundary: BoundaryPoint[] | null;
   isMaskEnabled: boolean;
+  onToggleDxf?: () => void;
 }
 
 interface Viewport {
@@ -51,6 +51,7 @@ export default function MapCanvas({
   labelMode,
   boundary,
   isMaskEnabled,
+  onToggleDxf,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const vpRef = useRef<Viewport>({ x: 0, y: 0, scale: 1 });
@@ -357,6 +358,18 @@ export default function MapCanvas({
       )}
 
       <div className="absolute bottom-4 right-4 flex flex-col gap-1.5">
+        {/* DXF Viewer toggle */}
+        {onToggleDxf && (
+          <button
+            onClick={onToggleDxf}
+            title="Toggle DXF Viewer"
+            className="w-8 h-8 bg-accent text-white border border-accent rounded-lg flex items-center justify-center shadow-sm hover:bg-accent/90 transition-colors"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z"/>
+            </svg>
+          </button>
+        )}
         {[
           { label: "⊡", title: "Fit to screen", onClick: fitView },
           {

@@ -66,7 +66,15 @@ class PoleIdConfig:
     default_text_height: float = 0.25
 
 
-_POLEID_RE = re.compile(r"^(?:NPT|[A-Z]{0,2}\d+(?:-\d+)?)$", re.IGNORECASE)
+_POLEID_RE = re.compile(
+    r"^(?:"
+    r"NPT"                          # literal NPT
+    r"|[A-Z]{1,4}-\d+(?:[/-]\d+)*" # letters-digits like PD-1234, QC-8017/1
+    r"|[A-Z]{0,4}\d+(?:[/-]\d+)*"  # letters+digits like AB12, QC8017, 1234/1
+    r"|[A-Z]{1,4}-[A-Z]{1,4}-?\d+" # double-prefix like PD-NP-1
+    r")$",
+    re.IGNORECASE,
+)
 
 
 def clean_label(s: str) -> str:

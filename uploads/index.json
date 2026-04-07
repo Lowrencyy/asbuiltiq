@@ -1,63 +1,20 @@
 {
   "folders": [
-    "sitemap reader",
     "test"
   ],
   "files": [
     {
-      "name": "test.dxf",
-      "path": "uploads\\test.dxf",
-      "size": 3822717,
-      "modified": 1774691473,
-      "folder": ""
-    },
-    {
-      "name": "QC8018.dxf",
-      "path": "uploads\\sitemap reader\\QC8018.dxf",
-      "size": 8346072,
-      "modified": 1775224799,
-      "folder": "sitemap reader"
-    },
-    {
-      "name": "TY1401.dxf",
-      "path": "C:\\Telcovantage-Site-Map-Reader\\uploads\\TY1401.dxf",
-      "size": 4743868,
-      "modified": 1775448966,
-      "folder": ""
-    },
-    {
-      "name": "QC9134.dxf",
-      "path": "C:\\Telcovantage-Site-Map-Reader\\uploads\\QC9134.dxf",
-      "size": 3762667,
-      "modified": 1775459716,
-      "folder": ""
-    },
-    {
-      "name": "SRL020.dxf",
-      "path": "C:\\Telcovantage-Site-Map-Reader\\uploads\\test\\SRL020.dxf",
-      "size": 9864320,
-      "modified": 1775468594,
-      "folder": "test"
-    },
-    {
-      "name": "SRL017.dxf",
-      "path": "C:\\Telcovantage-Site-Map-Reader\\uploads\\SRL017.dxf",
-      "size": 8444494,
-      "modified": 1775469942,
-      "folder": ""
-    },
-    {
-      "name": "SRL020.dxf",
-      "path": "C:\\Telcovantage-Site-Map-Reader\\uploads\\SRL020.dxf",
-      "size": 9864320,
-      "modified": 1775487321,
+      "name": "QC9099.dxf",
+      "path": "C:\\Telcovantage-Site-Map-Reader\\uploads\\QC9099.dxf",
+      "size": 4313647,
+      "modified": 1775556850,
       "folder": ""
     },
     {
       "name": "QC8017.dxf",
       "path": "C:\\Telcovantage-Site-Map-Reader\\uploads\\QC8017.dxf",
       "size": 3516724,
-      "modified": 1775526799,
+      "modified": 1775557460,
       "folder": ""
     }
   ]

@@ -10,7 +10,7 @@ interface Props {
   status: "idle" | "processing" | "done" | "error";
   error: string | null;
   scannedLayer: string | null;
-  onScan: (layer: string) => void;
+  onScan: (layers: string[]) => void;
   selectedId: number | null;
   onSelectTag: (id: number | null) => void;
   showOnMap: boolean;
@@ -18,6 +18,10 @@ interface Props {
   scanProgress: number;
   scanTotal: number;
   onRenamePole: (poleId: number, newName: string) => void;
+  onDeletePole: (poleId: number) => Promise<void>;
+  onAddPole: (name: string) => Promise<void>;
+  placingMode: boolean;
+  onTogglePlacingMode: () => void;
 }
 
 type SortMode = "name" | "position";
@@ -47,8 +51,14 @@ export default function PolePanel({
   scanProgress,
   scanTotal,
   onRenamePole,
+  onDeletePole,
+  onAddPole,
+  placingMode,
+  onTogglePlacingMode,
 }: Props) {
-  const [selectedLayer, setSelectedLayer] = useState<string>("");
+  const [selectedLayers, setSelectedLayers] = useState<string[]>([]);
+  const [layerDropdownOpen, setLayerDropdownOpen] = useState(false);
+  const layerDropdownRef = useRef<HTMLDivElement>(null);
   const [search, setSearch] = useState("");
   const [sortMode, setSortMode] = useState<SortMode>("position");
 
@@ -57,19 +67,37 @@ export default function PolePanel({
   const [editDraft, setEditDraft] = useState("");
   const editRef = useRef<HTMLInputElement>(null);
 
-  // Auto-select a pole layer on mount
+  // Auto-select pole layers on mount
   useEffect(() => {
-    if (!selectedLayer) {
-      const poleLayer = layers.find((l) => /pole|tag|label/i.test(l));
-      if (poleLayer) setSelectedLayer(poleLayer);
-      else if (layers.length) setSelectedLayer(layers[0]);
+    if (selectedLayers.length === 0 && layers.length > 0) {
+      const poleLayerMatches = layers.filter((l) => /pole|tag|label/i.test(l));
+      if (poleLayerMatches.length > 0) setSelectedLayers(poleLayerMatches);
+      else setSelectedLayers([layers[0]]);
     }
-  }, [layers, selectedLayer]);
+  }, [layers, selectedLayers.length]);
+
+  // Close layer dropdown when clicking outside
+  useEffect(() => {
+    function handleClickOutside(e: MouseEvent) {
+      if (layerDropdownRef.current && !layerDropdownRef.current.contains(e.target as Node)) {
+        setLayerDropdownOpen(false);
+      }
+    }
+    if (layerDropdownOpen) document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [layerDropdownOpen]);
+
+  function toggleLayer(layer: string) {
+    setSelectedLayers((prev) =>
+      prev.includes(layer) ? prev.filter((l) => l !== layer) : [...prev, layer],
+    );
+  }
 
   // Focus the edit input when it appears
   useEffect(() => {
     if (editId !== null) editRef.current?.focus();
   }, [editId]);
+
 
   const filtered = tags.filter(
     (t) => !search || t.name.toLowerCase().includes(search.toLowerCase()),
@@ -157,34 +185,79 @@ export default function PolePanel({
           </button>
         </div>
 
-        {/* Layer selector + Scan */}
+        {/* Layer multi-select + Scan */}
         <div className="flex gap-2">
-          <select
-            value={selectedLayer}
-            onChange={(e) => setSelectedLayer(e.target.value)}
-            disabled={isScanning}
-            className="flex-1 bg-surface-2 border border-border rounded-lg px-2 py-1.5 text-xs
-                            focus:outline-none focus:ring-2 focus:ring-[#f59e0b]/30 min-w-0 truncate"
-          >
-            {layers.map((l) => (
-              <option key={l} value={l}>
-                {l}
-              </option>
-            ))}
-          </select>
+          {/* Dropdown trigger */}
+          <div className="relative flex-1 min-w-0" ref={layerDropdownRef}>
+            <button
+              type="button"
+              disabled={isScanning}
+              onClick={() => setLayerDropdownOpen((o) => !o)}
+              className="w-full flex items-center justify-between gap-1 bg-surface-2 border border-border
+                         rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2
+                         focus:ring-[#f59e0b]/30 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <span className="truncate text-left">
+                {selectedLayers.length === 0
+                  ? "Select layers…"
+                  : selectedLayers.length === 1
+                    ? selectedLayers[0]
+                    : `${selectedLayers.length} layers`}
+              </span>
+              <svg
+                className={`w-3 h-3 shrink-0 transition-transform ${layerDropdownOpen ? "rotate-180" : ""}`}
+                viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+              >
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+
+            {layerDropdownOpen && (
+              <div className="absolute left-0 top-full mt-1 z-50 w-64 bg-white border border-border
+                              rounded-xl shadow-lg overflow-hidden">
+                <div className="px-3 py-1.5 border-b border-border bg-surface-2 flex items-center justify-between">
+                  <p className="text-[10px] text-muted uppercase tracking-wider font-semibold">Layers</p>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => setSelectedLayers([...layers])}
+                      className="text-[10px] text-[#f59e0b] hover:underline font-semibold"
+                    >All</button>
+                    <button
+                      onClick={() => setSelectedLayers([])}
+                      className="text-[10px] text-muted hover:underline"
+                    >None</button>
+                  </div>
+                </div>
+                <div className="max-h-52 overflow-y-auto">
+                  {layers.map((l) => (
+                    <label
+                      key={l}
+                      className="flex items-center gap-2.5 px-3 py-2 hover:bg-surface-2 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedLayers.includes(l)}
+                        onChange={() => toggleLayer(l)}
+                        className="accent-[#f59e0b] w-3.5 h-3.5 shrink-0"
+                      />
+                      <span className="text-xs truncate font-mono">{l}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
           <button
-            onClick={() => selectedLayer && onScan(selectedLayer)}
-            disabled={isScanning || !selectedLayer}
+            onClick={() => selectedLayers.length > 0 && onScan(selectedLayers)}
+            disabled={isScanning || selectedLayers.length === 0}
             className="px-3 py-1.5 bg-[#f59e0b] hover:bg-[#d97706] text-white text-xs font-semibold
-                            rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+                       rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 shrink-0"
           >
             {isScanning ? (
               <svg
                 className="w-3.5 h-3.5 animate-spin"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.5"
+                viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"
               >
                 <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
               </svg>
@@ -236,7 +309,7 @@ export default function PolePanel({
           <div className="mt-2 flex flex-col gap-0.5">
             <p className="text-[10px] text-[#16a34a]">
               Found {tags.length} pole{tags.length !== 1 ? "s" : ""} on{" "}
-              <span className="font-mono">{scannedLayer}</span>
+              <span className="font-mono">{scannedLayer.includes(",") ? `${scannedLayer.split(",").length} layers` : scannedLayer}</span>
             </p>
             {ocrDone.length > 0 && (
               <p className="text-[10px] text-muted">
@@ -306,7 +379,7 @@ export default function PolePanel({
               </svg>
             </div>
             <p className="text-xs text-muted leading-relaxed">
-              Select a layer and press <strong>Scan</strong> to detect pole IDs.
+              Select one or more layers and press <strong>Scan</strong> to detect pole IDs.
             </p>
           </div>
         )}
@@ -438,6 +511,20 @@ export default function PolePanel({
                   >
                     ✏
                   </span>
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    title="Delete pole"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (confirm(`Delete pole "${tag.name || `POLE_${tag.pole_id}`}"?`))
+                        onDeletePole(tag.pole_id);
+                    }}
+                    onKeyDown={(e) => e.key === "Enter" && (e.stopPropagation(), confirm(`Delete pole "${tag.name}"?`) && onDeletePole(tag.pole_id))}
+                    className="text-[9px] text-muted hover:text-red-500 transition-colors cursor-pointer select-none"
+                  >
+                    🗑
+                  </span>
                 </div>
               </div>
 
@@ -529,21 +616,37 @@ export default function PolePanel({
       </div>
 
       {/* ── Footer ─────────────────────────────────────────────────── */}
-      {tags.length > 0 && (
-        <div className="px-3 py-2 border-t border-border text-[10px] text-muted flex-shrink-0 flex justify-between">
-          <span>
-            {sorted.length} / {tags.length} poles
-          </span>
-          {search && (
-            <button
-              onClick={() => setSearch("")}
-              className="text-[#f59e0b] hover:underline"
-            >
-              Clear
-            </button>
-          )}
+      <div className="border-t border-border flex-shrink-0">
+        {tags.length > 0 && (
+          <div className="px-3 py-2 text-[10px] text-muted flex justify-between">
+            <span>{sorted.length} / {tags.length} poles</span>
+            {search && (
+              <button onClick={() => setSearch("")} className="text-[#f59e0b] hover:underline">
+                Clear
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Add Pole — toggles place-on-map mode */}
+        <div className="px-3 pb-3 pt-1">
+          <button
+            onClick={onTogglePlacingMode}
+            className={`w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold
+                       rounded-lg transition-colors border
+                       ${placingMode
+                         ? "bg-[#f59e0b] text-white border-[#f59e0b]"
+                         : "border-dashed border-[#f59e0b]/60 text-[#f59e0b] hover:bg-[#f59e0b]/10"}`}
+          >
+            <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+              {placingMode
+                ? <path d="M18 6L6 18M6 6l12 12"/>
+                : <path d="M12 5v14M5 12h14"/>}
+            </svg>
+            {placingMode ? "Cancel Placing" : "Add Pole Manually"}
+          </button>
         </div>
-      )}
+      </div>
     </div>
   );
 }

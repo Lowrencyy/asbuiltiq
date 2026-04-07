@@ -4,7 +4,7 @@ import { useRef, useEffect, useCallback, useState, useMemo } from "react";
 import type { EquipmentShape, BoundaryPoint, Segment } from "../../types";
 
 // --- Import the math utility ---
-import { isPointInPolygon } from "../../page";
+import { isPointInPolygon } from "../../lib/utils";
 
 interface Props {
   segments: Segment[];

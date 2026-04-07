@@ -105,6 +105,21 @@ QUIT
     if not dxf_path.exists():
         raise RuntimeError("DXF was not created by AutoCAD.")
 
+    dxf_size_kb = dxf_path.stat().st_size / 1024
+    print(f"[pdf_to_dxf] Output DXF: {dxf_path} ({dxf_size_kb:.1f} KB)")
+
+    # Warn if DXF is suspiciously small — likely a blank/failed conversion
+    if dxf_size_kb < 5:
+        print(f"[pdf_to_dxf] WARNING: DXF is very small ({dxf_size_kb:.1f} KB). "
+              f"PDF may have multiple pages — AutoCAD imported page 1 only. "
+              f"If the layout looks wrong, convert specific pages manually.")
+
+    # Log AutoCAD stdout/stderr for debugging layout issues
+    if result.stdout:
+        print(f"[pdf_to_dxf] AutoCAD stdout:\n{result.stdout[-2000:]}")
+    if result.stderr:
+        print(f"[pdf_to_dxf] AutoCAD stderr:\n{result.stderr[-1000:]}")
+
     return str(dxf_path)
 
 
@@ -1537,37 +1552,62 @@ POLE_CONFIG = _poleid.PoleIdConfig(
 OCR_WORKERS = 4
 
 
-def _run_pole_scan(dxf_path: str, layer_name: str) -> None:
+def _run_pole_scan(dxf_path: str, layer_names: List[str]) -> None:
     try:
+        layers_label = ", ".join(layer_names)
         POLE_STATE.update(
             {
                 "status": "processing",
                 "error": None,
                 "tags": [],
-                "layer": layer_name,
+                "layer": layers_label,
                 "progress": 0,
                 "total": 0,
             }
         )
 
         doc = ezdxf.readfile(dxf_path)
-        matches = _poleid.find_pole_labels(doc, layer_name, config=POLE_CONFIG)
-        all_layer_segs = extract_stroke_segments(doc, layer_name)
         placeholder_prefix = (POLE_CONFIG.stroke_placeholder_prefix or "POLE").upper()
+
+        # Collect matches from all requested layers
+        all_matches = []  # list of (lab, _circ, layer_name)
+        all_layer_segs_map: dict = {}
+        for layer_name in layer_names:
+            matches = _poleid.find_pole_labels(doc, layer_name, config=POLE_CONFIG)
+            layer_segs = extract_stroke_segments(doc, layer_name)
+            all_layer_segs_map[layer_name] = layer_segs
+            for lab, circ in matches:
+                all_matches.append((lab, circ, layer_name))
+
+        # Deduplicate only when merging multiple layers: remove poles at the exact same
+        # position (within stroke_connect_tol) that appear on more than one layer.
+        if len(layer_names) > 1:
+            tol = POLE_CONFIG.stroke_connect_tol
+            deduped = []
+            for lab, circ, lname in all_matches:
+                duplicate = False
+                for existing_lab, _, _ in deduped:
+                    if abs(lab.x - existing_lab.x) <= tol and abs(lab.y - existing_lab.y) <= tol:
+                        duplicate = True
+                        break
+                if not duplicate:
+                    deduped.append((lab, circ, lname))
+        else:
+            deduped = all_matches
 
         tags = []
         tags_lock = threading.Lock()
         ocr_queue = []
         non_ocr = []
 
-        for pole_id, (lab, _circ) in enumerate(matches):
+        for pole_id, (lab, _circ, layer_name) in enumerate(deduped):
             bbox = list(lab.bbox) if lab.bbox else [lab.x, lab.y, lab.x, lab.y]
             source = getattr(lab, "source", "unknown")
             display_name = _poleid.clean_label(lab.text)
             is_placeholder = display_name.upper().startswith(placeholder_prefix)
 
             if source == "stroke" and is_placeholder:
-                ocr_queue.append((pole_id, lab, bbox, source))
+                ocr_queue.append((pole_id, lab, bbox, source, layer_name))
             else:
                 non_ocr.append(
                     {
@@ -1587,11 +1627,12 @@ def _run_pole_scan(dxf_path: str, layer_name: str) -> None:
         with tags_lock:
             tags.extend(non_ocr)
             POLE_STATE["tags"] = list(tags)
-            POLE_STATE["total"] = len(matches)
+            POLE_STATE["total"] = len(deduped)
             POLE_STATE["progress"] = len(non_ocr)
 
         def _ocr_one(args):
-            pole_id, lab, bbox, source = args
+            pole_id, lab, bbox, source, layer_name = args
+            all_layer_segs = all_layer_segs_map.get(layer_name, [])
             display_name = _poleid.clean_label(lab.text)
             crop_b64 = None
             ocr_conf = None
@@ -1640,7 +1681,7 @@ def _run_pole_scan(dxf_path: str, layer_name: str) -> None:
                             "cx": round(args[1].x, 4),
                             "cy": round(args[1].y, 4),
                             "bbox": [round(v, 4) for v in args[2]],
-                            "layer": layer_name,
+                            "layer": args[4],
                             "source": args[3],
                             "crop_b64": None,
                             "ocr_conf": None,
@@ -1706,20 +1747,111 @@ def api_pole_tags():
 def api_pole_tags_scan():
     data = request.get_json()
     dxf_path = data.get("dxf_path", "") or state.get("dxf_path", "")
-    layer_name = data.get("layer", "")
+
+    # Accept either layers (list) or layer (string) for backward compat
+    layers = data.get("layers") or []
+    if not layers:
+        single = data.get("layer", "")
+        if single:
+            layers = [single]
 
     if not dxf_path:
         return jsonify({"error": "No DXF loaded"}), 400
-    if not layer_name:
-        return jsonify({"error": "layer is required"}), 400
+    if not layers:
+        return jsonify({"error": "layers is required"}), 400
 
     t = threading.Thread(
         target=_run_pole_scan,
-        args=(dxf_path, layer_name),
+        args=(dxf_path, layers),
         daemon=True,
     )
     t.start()
     return jsonify({"ok": True})
+
+
+@app.route("/api/pole_tags/add", methods=["POST"])
+def api_pole_tags_add():
+    """Manually add a pole to POLE_STATE."""
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip().upper()
+    if not name:
+        return jsonify({"error": "name is required"}), 400
+
+    tags = POLE_STATE.get("tags", [])
+    # Generate a unique pole_id (max existing + 1)
+    next_id = max((t.get("pole_id", 0) for t in tags), default=0) + 1
+
+    cx = float(data.get("cx", 0))
+    cy = float(data.get("cy", 0))
+
+    new_tag = {
+        "pole_id": next_id,
+        "name": name,
+        "corrected_name": name,
+        "cx": cx,
+        "cy": cy,
+        "bbox": [cx - 5, cy - 5, cx + 5, cy + 5],
+        "layer": data.get("layer") or POLE_STATE.get("layer") or "manual",
+        "source": "manual",
+        "crop_b64": None,
+        "ocr_conf": None,
+        "needs_review": False,
+    }
+    tags.append(new_tag)
+    POLE_STATE["tags"] = tags
+    # Ensure status reflects that scan has data
+    if POLE_STATE.get("status") == "idle":
+        POLE_STATE["status"] = "done"
+
+    print(f"[pole_add] Manually added pole {next_id}: {name!r} at ({cx}, {cy})")
+    return jsonify({"ok": True, "tag": new_tag})
+
+
+@app.route("/api/pole_tags/rename", methods=["POST"])
+def api_pole_tags_rename():
+    """Rename a pole in POLE_STATE by pole_id."""
+    data = request.get_json(silent=True) or {}
+    pole_id = data.get("pole_id")
+    new_name = (data.get("name") or "").strip().upper()
+
+    if pole_id is None or not new_name:
+        return jsonify({"error": "pole_id and name are required"}), 400
+
+    tags = POLE_STATE.get("tags", [])
+    found = False
+    for tag in tags:
+        if tag.get("pole_id") == pole_id:
+            tag["name"] = new_name
+            tag["corrected_name"] = new_name
+            tag["needs_review"] = False
+            found = True
+            break
+
+    if not found:
+        return jsonify({"error": f"pole_id {pole_id} not found"}), 404
+
+    print(f"[pole_rename] pole_id={pole_id} → {new_name!r}")
+    return jsonify({"ok": True, "pole_id": pole_id, "name": new_name})
+
+
+@app.route("/api/pole_tags/delete", methods=["POST"])
+def api_pole_tags_delete():
+    """Remove a pole from POLE_STATE by pole_id."""
+    data = request.get_json(silent=True) or {}
+    pole_id = data.get("pole_id")
+
+    if pole_id is None:
+        return jsonify({"error": "pole_id is required"}), 400
+
+    tags = POLE_STATE.get("tags", [])
+    original_len = len(tags)
+    POLE_STATE["tags"] = [t for t in tags if t.get("pole_id") != pole_id]
+
+    if len(POLE_STATE["tags"]) == original_len:
+        return jsonify({"error": f"pole_id {pole_id} not found"}), 404
+
+    print(f"[pole_delete] pole_id={pole_id} removed")
+    return jsonify({"ok": True, "pole_id": pole_id})
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2193,16 +2325,25 @@ def export_poles_excel(tags: list, dxf_path: str) -> tuple:
     ws.row_dimensions[1].height = 22
     ws.freeze_panes = "A2"
 
-    for ri, tag in enumerate(tags, 2):
-        row_data = [ri - 1, tag.get("name", "")]
+    # Deduplicate by pole name (same logic as bulk upload) so Excel count matches upload count
+    seen_names: set = set()
+    unique_tags = []
+    for tag in tags:
+        name = (tag.get("corrected_name") or tag.get("name", "")).strip()
+        if name and name not in seen_names:
+            seen_names.add(name)
+            unique_tags.append(tag)
+
+    for ri, tag in enumerate(unique_tags, 2):
+        row_data = [ri - 1, tag.get("corrected_name") or tag.get("name", "")]
         for ci, val in enumerate(row_data, 1):
             cell = ws.cell(row=ri, column=ci, value=val)
             cell.fill = row_fill
             cell.alignment = Alignment(horizontal="center")
             cell.border = border
 
-    total_row = len(tags) + 2
-    for col, val in [(1, "TOTAL"), (2, len(tags))]:
+    total_row = len(unique_tags) + 2
+    for col, val in [(1, "TOTAL"), (2, len(unique_tags))]:
         c = ws.cell(row=total_row, column=col, value=val)
         c.font = Font(bold=True)
         c.fill = total_fill
@@ -2253,7 +2394,7 @@ def api_pole_tags_auto_scan():
 
     t = threading.Thread(
         target=_run_pole_scan,
-        args=(dxf_path, layer_name),
+        args=(dxf_path, [layer_name]),
         daemon=True,
     )
     t.start()

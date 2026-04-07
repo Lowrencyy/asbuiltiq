@@ -4,7 +4,7 @@ import { useRef, useEffect, useCallback, useState } from "react";
 import type { DxfLayerData, EquipmentShape } from "../../types";
 import DxfToolbar from "./DxfToolbar";
 import DxfLayerPanel from "./DxfLayerPanel";
-import { isPointInPolygon } from "../../page";
+import { isPointInPolygon } from "../../lib/utils";
 
 interface BoundaryPoint {
   x: number;
@@ -399,6 +399,9 @@ export default function DxfViewer({
   const [cableStatuses, setCableStatuses] = useState<
     Record<number, CableRecoveryStatus>
   >({});
+
+  // Manual strand length overrides (span_id → meters), edited by user
+  const [manualMeterValues, setManualMeterValues] = useState<Record<number, number>>({});
 
   // Helper to notify parent of span changes
   const notifySpansChange = useCallback(
@@ -2516,11 +2519,36 @@ export default function DxfViewer({
               <div>ID: {selectedSpan.span_id}</div>
 
               {/*<div>Layer: {selectedSpan.layer}</div>*/}
-              <div>
-                Strand length:{" "}
-                {selectedSpan.meterValue?.toFixed(2) ??
-                  selectedSpan.total_length.toFixed(2)}{" "}
-                meters
+              <div className="flex items-center gap-1.5">
+                <span>Strand length:</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  className="w-20 border px-1.5 py-0.5 rounded text-[11px] outline-none focus:border-blue-400"
+                  value={
+                    manualMeterValues[selectedSpan.span_id] ??
+                    selectedSpan.meterValue ??
+                    selectedSpan.total_length
+                  }
+                  onChange={(e) => {
+                    const val = parseFloat(e.target.value);
+                    if (!isNaN(val) && val >= 0) {
+                      setManualMeterValues((prev) => ({ ...prev, [selectedSpan.span_id]: val }));
+                      setCableSpans((prev) => {
+                        const updated = prev.map((s) =>
+                          s.span_id === selectedSpan.span_id ? { ...s, meterValue: val } : s
+                        );
+                        notifySpansChange(updated);
+                        return updated;
+                      });
+                    }
+                  }}
+                />
+                <span>m</span>
+                {manualMeterValues[selectedSpan.span_id] !== undefined && (
+                  <span className="text-[9px] text-blue-500 font-semibold">manual</span>
+                )}
               </div>
               <div>Cable runs: {selectedSpan.cable_runs}</div>
               <div className="font-semibold text-slate-700 mt-1">
@@ -2642,6 +2670,16 @@ export default function DxfViewer({
                   {poleConnectMode !== "idle"
                     ? "Cancel Connection Mode"
                     : "🔌 Connect Poles Manually"}
+                </button>
+
+                <button
+                  className="w-full py-1.5 rounded text-[11px] font-medium border border-red-200 bg-white hover:bg-red-50 text-red-600 hover:text-red-700 transition-colors flex items-center justify-center gap-1.5"
+                  onClick={() => setSpanToDelete(selectedSpan.span_id)}
+                >
+                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>
+                  </svg>
+                  Remove Span
                 </button>
               </div>
 

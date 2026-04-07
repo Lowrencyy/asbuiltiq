@@ -3,10 +3,10 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import type { PoleTag } from "../../types";
 import type { FileCache } from "../../hooks/useSessionCache";
-import PolePanel from "./Polepanel";
+import PolePanel from "./PolePanel";
 
 // --- NEW 1: Import the Math Utility ---
-import { isPointInPolygon } from "../../page";
+import { isPointInPolygon } from "../../lib/utils";
 
 interface BoundaryPoint {
   x: number;
@@ -75,6 +75,16 @@ export default function PoleLayout({
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [showOnMap, setShowOnMap] = useState(true);
   const [rotations, setRotations] = useState<Record<number, number>>({});
+
+  // ── Place-pole mode ───────────────────────────────────────────────────────
+  // When active, the next canvas click places a new pole at that DXF coordinate.
+  const [placingMode, setPlacingMode] = useState(false);
+  // After user clicks, we store the picked coordinates + screen position for the name popup.
+  const [pendingPlace, setPendingPlace] = useState<{
+    wx: number; wy: number; screenX: number; screenY: number;
+  } | null>(null);
+  const [pendingName, setPendingName] = useState("");
+  const pendingNameRef = useRef<HTMLInputElement>(null);
 
   const cropRotation = selectedId !== null ? (rotations[selectedId] ?? 0) : 0;
 
@@ -235,7 +245,7 @@ export default function PoleLayout({
 
   // ── Trigger scan ──────────────────────────────────────────────────────────
   const handleScan = useCallback(
-    async (layer: string) => {
+    async (layers: string[]) => {
       setScanStatus("processing");
       setScanError(null);
       setTags([]);
@@ -250,7 +260,7 @@ export default function PoleLayout({
         await fetch("/api/pole_tags/scan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ dxf_path: dxfPath, layer }),
+          body: JSON.stringify({ dxf_path: dxfPath, layers }),
         });
       } catch (e) {
         setScanStatus("error");
@@ -260,18 +270,81 @@ export default function PoleLayout({
     [dxfPath, onCacheUpdate],
   );
 
-  // ── Rename handler — also updates cache ───────────────────────────────────
+  // ── Delete pole handler ───────────────────────────────────────────────────
+  const handleDeletePole = useCallback(
+    async (poleId: number) => {
+      try {
+        const res = await fetch("/api/pole_tags/delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pole_id: poleId }),
+        });
+        const data = await res.json();
+        if (data.error) { alert("Delete failed: " + data.error); return; }
+        setTags((prev) => {
+          const updated = prev.filter((t) => t.pole_id !== poleId);
+          onCacheUpdate({ poleTags: updated });
+          return updated;
+        });
+        if (selectedId === poleId) setSelectedId(null);
+      } catch {
+        alert("Failed to delete pole — make sure the Flask server is running.");
+      }
+    },
+    [onCacheUpdate, selectedId],
+  );
+
+  // ── Confirm placing a pole at pendingPlace with the typed name ────────────
+  const handleConfirmPlace = useCallback(async () => {
+    const name = pendingName.trim().toUpperCase();
+    if (!name || !pendingPlace) return;
+    const { wx, wy } = pendingPlace;
+    try {
+      const res = await fetch("/api/pole_tags/add", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, cx: wx, cy: wy }),
+      });
+      const data = await res.json();
+      if (data.error) { alert("Add pole failed: " + data.error); return; }
+      setTags((prev) => {
+        const updated = [...prev, data.tag];
+        onCacheUpdate({ poleTags: updated, poleDone: true });
+        return updated;
+      });
+      if (scanStatus === "idle") setScanStatus("done");
+    } catch {
+      alert("Failed to add pole — make sure the Flask server is running.");
+    } finally {
+      setPendingPlace(null);
+      setPendingName("");
+    }
+  }, [pendingName, pendingPlace, onCacheUpdate, scanStatus]);
+
+  const handleAddPole = useCallback(
+    async (name: string) => { /* kept for PolePanel prop compatibility */ },
+    [],
+  );
+
+  // ── Rename handler — updates state, cache, and Flask POLE_STATE ──────────
   const handleRenamePole = useCallback(
     (poleId: number, newName: string) => {
       setTags((prev) => {
         const updated = prev.map((t) =>
           t.pole_id === poleId
-            ? { ...t, name: newName, needs_review: false }
+            ? { ...t, name: newName, corrected_name: newName, needs_review: false }
             : t,
         );
-        // Keep cache in sync with renamed tags
         onCacheUpdate({ poleTags: updated });
         return updated;
+      });
+      // Persist rename to server POLE_STATE so exports use the corrected name
+      fetch("/api/pole_tags/rename", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pole_id: poleId, name: newName }),
+      }).catch(() => {
+        console.warn("[pole rename] Failed to sync rename to server for pole_id", poleId);
       });
     },
     [onCacheUpdate],
@@ -478,6 +551,9 @@ export default function PoleLayout({
     panRef.current.active = false;
   }, []);
 
+  const placingModeRef = useRef(false);
+  useEffect(() => { placingModeRef.current = placingMode; }, [placingMode]);
+
   const handleCanvasClick = useCallback(
     (e: React.MouseEvent<HTMLCanvasElement>) => {
       if (
@@ -491,17 +567,21 @@ export default function PoleLayout({
       const vp = vpRef.current;
       const wx = (e.clientX - rect.left - vp.x) / vp.scale;
       const wy = -(e.clientY - rect.top - vp.y) / vp.scale;
-      const r = Math.max(1.0, 12 / vp.scale);
 
+      // In placing mode: record click position and open name popup
+      if (placingModeRef.current) {
+        setPendingPlace({ wx, wy, screenX: e.clientX - rect.left, screenY: e.clientY - rect.top });
+        setPendingName("");
+        setTimeout(() => pendingNameRef.current?.focus(), 50);
+        return;
+      }
+
+      const r = Math.max(1.0, 12 / vp.scale);
       let closest: PoleTag | null = null;
       let bestD = Infinity;
-      // --- NEW 5: Hit test against visibleTags instead of all tags ---
       for (const tag of visibleTagsRef.current) {
         const d = Math.hypot(tag.cx - wx, tag.cy - wy);
-        if (d < r && d < bestD) {
-          bestD = d;
-          closest = tag;
-        }
+        if (d < r && d < bestD) { bestD = d; closest = tag; }
       }
       setSelectedId(closest ? closest.pole_id : null);
     },
@@ -530,12 +610,23 @@ export default function PoleLayout({
         scanProgress={scanProgress}
         scanTotal={scanTotal}
         onRenamePole={handleRenamePole}
+        onDeletePole={handleDeletePole}
+        onAddPole={handleAddPole}
+        placingMode={placingMode}
+        onTogglePlacingMode={() => { setPlacingMode((v) => !v); setPendingPlace(null); }}
       />
 
       <div className="flex-1 relative bg-[#f8fafc] overflow-hidden">
+        {/* Placing mode banner */}
+        {placingMode && (
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 bg-[#f59e0b] text-white text-xs font-semibold px-4 py-1.5 rounded-full shadow-lg pointer-events-none">
+            Click on the map to place a new pole
+          </div>
+        )}
+
         <canvas
           ref={canvasRef}
-          className="w-full h-full cursor-grab active:cursor-grabbing"
+          className={`w-full h-full ${placingMode ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"}`}
           onWheel={handleWheel}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
@@ -543,6 +634,43 @@ export default function PoleLayout({
           onMouseLeave={handleMouseUp}
           onClick={handleCanvasClick}
         />
+
+        {/* Name popup after clicking on map */}
+        {pendingPlace && (
+          <div
+            className="absolute z-30 bg-white border border-[#f59e0b] rounded-xl shadow-xl p-3 flex flex-col gap-2 w-52"
+            style={{ left: Math.min(pendingPlace.screenX + 8, window.innerWidth - 230), top: Math.min(pendingPlace.screenY + 8, window.innerHeight - 120) }}
+          >
+            <p className="text-[10px] font-semibold text-muted uppercase tracking-wider">New Pole Name</p>
+            <input
+              ref={pendingNameRef}
+              type="text"
+              value={pendingName}
+              onChange={(e) => setPendingName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") handleConfirmPlace();
+                if (e.key === "Escape") { setPendingPlace(null); setPendingName(""); }
+              }}
+              placeholder="e.g. NPT1"
+              className="font-mono text-xs border border-border rounded-lg px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-[#f59e0b]/40 w-full"
+            />
+            <div className="flex gap-1.5">
+              <button
+                onClick={handleConfirmPlace}
+                disabled={!pendingName.trim()}
+                className="flex-1 px-2 py-1.5 bg-[#f59e0b] hover:bg-[#d97706] text-white text-xs font-semibold rounded-lg disabled:opacity-50 transition-colors"
+              >
+                Add
+              </button>
+              <button
+                onClick={() => { setPendingPlace(null); setPendingName(""); }}
+                className="px-2 py-1.5 border border-border rounded-lg text-xs hover:bg-surface-2 transition-colors"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
 
         <button
           onClick={fitView}
@@ -625,6 +753,16 @@ export default function PoleLayout({
                     handleRenamePole(selectedTag.pole_id, v);
                 }}
               />
+              <button
+                onClick={() => {
+                  if (confirm(`Delete pole "${selectedTag.name || `POLE_${selectedTag.pole_id}`}"?`))
+                    handleDeletePole(selectedTag.pole_id);
+                }}
+                title="Delete pole"
+                className="w-6 h-6 rounded-full bg-red-500/80 text-white hover:bg-red-600 flex-shrink-0 flex items-center justify-center text-xs transition-colors"
+              >
+                🗑
+              </button>
               <button
                 onClick={() => setSelectedId(null)}
                 className="w-6 h-6 rounded-full bg-white/20 text-white hover:bg-white/35 flex-shrink-0 flex items-center justify-center text-xs transition-colors"

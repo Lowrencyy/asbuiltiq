@@ -286,25 +286,28 @@ def _fix_pole_id(text: str) -> str:
     Prefix substitutions are tried FIRST — before the validity check —
     because characters like "1", "l", "I" and "7" are never the intended
     first character of a pole ID and should always be corrected to "T".
+
+    NOTE: "L" → "T" is only applied when the original L-prefix text is NOT
+    already a valid pole ID (e.g. "L8017" is valid as-is, so it is kept).
     """
     if not text:
         return text
 
-    # Always try the prefix substitution first.
-    # "l" and "I" pass isalpha() and would fool _is_valid, so we must
-    # attempt the fix before the validity short-circuit below.
-    if text[0] in _PREFIX_SUBS:
+    # Try the prefix substitution ONLY when the original is not already valid.
+    # This prevents "L8017" (a legitimate pole ID) from being wrongly → "T8017".
+    if text[0] in _PREFIX_SUBS and not _is_valid(text):
         candidate = _PREFIX_SUBS[text[0]] + text[1:]
         if _is_valid(candidate):
             print(f"[pole_ocr] prefix-fix: {text!r} → {candidate!r}")
             return candidate
 
-    # Already valid and no prefix fix applied — return as-is
+    # Already valid — return as-is
     if _is_valid(text):
         return text
 
-    # Try fixing each remaining character individually
-    mid_subs = {"0": "O", "O": "0", "1": "I", "I": "1", "5": "S", "S": "5"}
+    # Try fixing each remaining character individually.
+    # Added Q↔0 because TrOCR / EasyOCR frequently confuses these two glyphs.
+    mid_subs = {"0": "O", "O": "0", "1": "I", "I": "1", "5": "S", "S": "5", "Q": "0", "0": "Q"}
     for i, ch in enumerate(text):
         if i == 0:
             continue  # prefix already handled above

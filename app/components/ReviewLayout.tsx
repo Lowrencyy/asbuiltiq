@@ -8,8 +8,7 @@ import type { LabelMode } from "./MapCanvas";
 import DetailPanel from "./DetailPanel";
 import ReviewModal from "./ReviewModal";
 
-// --- NEW: Import the math utility from page.tsx ---
-import { isPointInPolygon } from "../page";
+import { isPointInPolygon } from "../lib/utils";
 
 interface BoundaryPoint {
   x: number;
@@ -56,6 +55,10 @@ interface Props {
   // --- NEW: Add the boundary props ---
   boundary: BoundaryPoint[] | null;
   isMaskEnabled: boolean;
+  onSwitchToDxf?: () => void;
+  layeredSegments: Record<string, Segment[]>;
+  visibleLayers: Set<string>;
+  onSetVisibleLayers: (layers: Set<string>) => void;
 }
 
 export default function ReviewLayout({
@@ -63,15 +66,33 @@ export default function ReviewLayout({
   results,
   setResults,
   segments,
-  boundary, // NEW
-  isMaskEnabled, // NEW
+  boundary,
+  isMaskEnabled,
+  onSwitchToDxf,
+  layeredSegments,
+  visibleLayers,
+  onSetVisibleLayers,
 }: Props) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewAllOpen, setReviewAllOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [theme, setTheme] = useState<ColorTheme>("default");
   const [labelMode, setLabelMode] = useState<LabelMode>("strand");
+  const [layerPanelOpen, setLayerPanelOpen] = useState(false);
+
+  // Compute which segments to draw based on visible layers
+  const layerNames = Object.keys(layeredSegments);
+  const activeSegments: Segment[] = useMemo(() => {
+    if (layerNames.length === 0) return segments;
+    const out: Segment[] = [];
+    for (const [name, segs] of Object.entries(layeredSegments)) {
+      if (visibleLayers.has(name)) out.push(...segs);
+    }
+    return out;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layeredSegments, visibleLayers, segments]);
 
   // Manual placement state
   const [manualMode, setManualMode] = useState(false);
@@ -227,6 +248,8 @@ export default function ReviewLayout({
             selectedId={selectedId}
             setSelectedId={setSelectedId}
             onOpenReviewModal={() => setReviewOpen(true)}
+            onOpenReviewAllModal={() => setReviewAllOpen(true)}
+            onDelete={handleDelete}
             manualMode={manualMode}
             onToggleManual={() => {
               setManualMode((m) => !m);
@@ -241,7 +264,7 @@ export default function ReviewLayout({
       {/* ── Map area ── */}
       <div className="flex-1 relative overflow-hidden bg-[#e8edf5]">
         <MapCanvas
-          segments={segments}
+          segments={activeSegments}
           results={results} // Pass FULL results (MapCanvas does its own filtering)
           filterMode={filterMode}
           selectedId={selectedId}
@@ -253,6 +276,7 @@ export default function ReviewLayout({
           // --- NEW: Pass boundary props down to MapCanvas ---
           boundary={boundary}
           isMaskEnabled={isMaskEnabled}
+          onToggleDxf={onSwitchToDxf}
         />
 
         {selectedResult && !manualMode && (
@@ -334,6 +358,86 @@ export default function ReviewLayout({
           </svg>
         </button>
 
+        {/* ── Layers panel ── */}
+        {layerNames.length > 0 && (
+          <div className="absolute top-4 left-14 z-10 flex flex-col items-start gap-1">
+            <button
+              onClick={() => setLayerPanelOpen((o) => !o)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-surface border border-border rounded-lg shadow-sm text-xs font-semibold hover:bg-surface-2 transition-colors"
+            >
+              <svg className="w-3.5 h-3.5 text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+              </svg>
+              Layers
+              <span className="text-muted font-normal">
+                {visibleLayers.size}/{layerNames.length} visible
+              </span>
+              <svg
+                className={`w-3 h-3 text-muted transition-transform ${layerPanelOpen ? "rotate-180" : ""}`}
+                viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+              >
+                <path d="M6 9l6 6 6-6"/>
+              </svg>
+            </button>
+
+            {layerPanelOpen && (
+              <div className="bg-surface border border-border rounded-xl shadow-xl w-60 overflow-hidden">
+                {/* Header */}
+                <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-surface-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
+                    {visibleLayers.size} of {layerNames.length} visible
+                  </span>
+                  <div className="flex gap-1">
+                    <button
+                      onClick={() => onSetVisibleLayers(new Set(layerNames))}
+                      className="px-2 py-0.5 text-[10px] font-semibold bg-accent text-white rounded hover:bg-accent/90 transition-colors"
+                    >
+                      All on
+                    </button>
+                    <button
+                      onClick={() => onSetVisibleLayers(new Set())}
+                      className="px-2 py-0.5 text-[10px] font-semibold border border-border rounded hover:bg-surface-2 transition-colors"
+                    >
+                      All off
+                    </button>
+                  </div>
+                </div>
+
+                {/* Layer list */}
+                <div className="max-h-64 overflow-y-auto">
+                  {layerNames.map((name) => {
+                    const on = visibleLayers.has(name);
+                    return (
+                      <label
+                        key={name}
+                        className="flex items-center gap-2.5 px-3 py-1.5 cursor-pointer hover:bg-surface-2 transition-colors"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          onChange={() => {
+                            const next = new Set(visibleLayers);
+                            if (on) next.delete(name);
+                            else next.add(name);
+                            onSetVisibleLayers(next);
+                          }}
+                          className="accent-accent w-3.5 h-3.5 shrink-0"
+                        />
+                        <span className="text-[11px] font-mono truncate" title={name}>
+                          {name}
+                        </span>
+                        <span className="text-[10px] text-muted ml-auto shrink-0">
+                          {layeredSegments[name]?.length ?? 0}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* ── Legend ── */}
         <div className="absolute bottom-4 left-4 bg-white/90 border border-border rounded-xl px-3.5 py-2.5 flex flex-col gap-2 shadow-sm backdrop-blur-sm">
           {labelMode === "strand" ? (
@@ -361,10 +465,19 @@ export default function ReviewLayout({
 
       {reviewOpen && (
         <ReviewModal
-          // --- CHANGE: Pass visibleResults to modal as well! ---
           results={visibleResults}
           onCorrect={handleCorrection}
           onClose={() => setReviewOpen(false)}
+          mode="uncertain"
+        />
+      )}
+
+      {reviewAllOpen && (
+        <ReviewModal
+          results={visibleResults}
+          onCorrect={handleCorrection}
+          onClose={() => setReviewAllOpen(false)}
+          mode="all"
         />
       )}
     </div>

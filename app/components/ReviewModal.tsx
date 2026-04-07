@@ -7,10 +7,13 @@ interface Props {
     results: DigitResult[];
     onCorrect: (digitId: number, value: string | null) => void;
     onClose: () => void;
+    mode?: "uncertain" | "all";
 }
 
-export default function ReviewModal({ results, onCorrect, onClose }: Props) {
-    const queue = results.filter((r) => r.needs_review && !r.corrected_value);
+export default function ReviewModal({ results, onCorrect, onClose, mode = "uncertain" }: Props) {
+    const queue = mode === "all"
+        ? results.filter((r) => !r.manual)
+        : results.filter((r) => r.needs_review && !r.corrected_value);
     const [idx, setIdx] = useState(0);
     const [input, setInput] = useState("");
     const inputRef = useRef<HTMLInputElement>(null);
@@ -49,7 +52,9 @@ export default function ReviewModal({ results, onCorrect, onClose }: Props) {
         >
             <div className="bg-surface rounded-2xl p-8 max-w-sm w-[90%] shadow-2xl">
                 <div className="flex items-center justify-between mb-5">
-                    <h2 className="text-base font-bold">Check Uncertain Readings</h2>
+                    <h2 className="text-base font-bold">
+                    {mode === "all" ? "Check All Readings" : "Check Uncertain Readings"}
+                </h2>
                     <button
                         onClick={onClose}
                         className="w-7 h-7 rounded-full bg-surface-2 hover:bg-border flex items-center justify-center text-sm transition-colors"
@@ -59,15 +64,21 @@ export default function ReviewModal({ results, onCorrect, onClose }: Props) {
                 </div>
 
                 <p className="text-xs text-muted text-center mb-4">
-                    {idx + 1} of {queue.length} uncertain readings
+                    {idx + 1} of {queue.length} {mode === "all" ? "readings" : "uncertain readings"}
                 </p>
 
-                <img
-                    src={`data:image/png;base64,${current.crop_b64}`}
-                    alt="digit"
-                    className="w-44 h-44 bg-black rounded-xl object-contain mx-auto mb-4"
-                    style={{ imageRendering: "pixelated" }}
-                />
+                {current.crop_b64 ? (
+                    <img
+                        src={`data:image/png;base64,${current.crop_b64}`}
+                        alt="digit"
+                        className="w-44 h-44 bg-black rounded-xl object-contain mx-auto mb-4"
+                        style={{ imageRendering: "pixelated" }}
+                    />
+                ) : (
+                    <div className="w-44 h-44 bg-surface-2 rounded-xl flex items-center justify-center mx-auto mb-4 border border-border">
+                        <span className="text-xs text-muted">No image</span>
+                    </div>
+                )}
 
                 <div className="text-center mb-4">
                     <p className="text-xs text-muted mb-1">The model read this as:</p>
