@@ -868,8 +868,8 @@ def bulk_post():
             {
                 "pole_code": pole_code,
                 "pole_name": pole_name,
-                "map_latitude": tag.get("cy"),
-                "map_longitude": tag.get("cx"),
+                "sitemap_x": tag.get("cx"),
+                "sitemap_y": tag.get("cy"),
             }
         )
 

@@ -70,6 +70,12 @@ export default function Home() {
   const [isMaskEnabled, setIsMaskEnabled] = useState<boolean>(true);
   const [cableSpans, setCableSpans] = useState<CableSpanExport[]>([]);
 
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const [projects, setProjects] = useState<{ id: number; name: string }[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const pendingExportRef = useRef<{ corrections: Record<number, string | null>; cableSpans: CableSpanExport[] } | null>(null);
+
   const pdfExportRef = useRef<(() => void) | null>(null);
 
   const pipeline = usePipeline();
@@ -196,10 +202,28 @@ export default function Home() {
           case "poles":
             endpoint = "/api/pole_tags/export";
             break;
-          case "polemaster":
-            endpoint = "/api/export/polemaster";
-            body = { corrections, cable_spans: cableSpans };
-            break;
+          case "polemaster": {
+            // Open project picker before sending
+            pendingExportRef.current = { corrections, cableSpans };
+            setProjectsLoading(true);
+            setProjectPickerOpen(true);
+            setSelectedProjectId(null);
+            setExporting(null);
+            try {
+              const pRes = await fetch("/api/projects");
+              const pData = await pRes.json();
+              setProjects(pData.projects || []);
+              if (pData.projects?.length === 1) {
+                setSelectedProjectId(pData.projects[0].id);
+              }
+            } catch {
+              alert("Failed to load projects from Planner API.");
+              setProjectPickerOpen(false);
+            } finally {
+              setProjectsLoading(false);
+            }
+            return;
+          }
         }
 
         const res = await fetch(endpoint, {
@@ -259,6 +283,39 @@ export default function Home() {
     setCableSpans(spans);
   }, []);
 
+  const handlePolemasterConfirm = useCallback(async () => {
+    if (!selectedProjectId || !pendingExportRef.current) return;
+    const { corrections, cableSpans: spans } = pendingExportRef.current;
+    setProjectPickerOpen(false);
+    setExporting("polemaster");
+    try {
+      const res = await fetch("/api/export/polemaster", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ corrections, cable_spans: spans, project_id: selectedProjectId }),
+      });
+      const data = await res.json();
+      if (data.error) { alert("Export failed: " + data.error); return; }
+      const result = data.result || {};
+      let message = `Pole Master Push Complete!\n\nNode ID: ${result.node_id || "N/A"}\nPoles Created: ${result.poles_created || 0}`;
+      if (result.poles_failed > 0) message += ` (${result.poles_failed} failed)`;
+      message += `\nSpans Created: ${result.spans_created || 0}`;
+      if (result.spans_failed > 0) message += `\nSpans Failed: ${result.spans_failed}`;
+      if (result.spans_skipped_same_pole > 0) message += `\nSpans Skipped (same pole): ${result.spans_skipped_same_pole}`;
+      if (result.spans_skipped_no_poles > 0) message += `\nSpans Skipped (no pole connections): ${result.spans_skipped_no_poles}`;
+      if (result.failed_spans?.length > 0) {
+        message += `\n\nFirst ${result.failed_spans.length} failed spans:`;
+        result.failed_spans.forEach((f: { code: string; error: string }) => {
+          message += `\n- ${f.code}: ${f.error}`;
+        });
+      }
+      alert(message);
+    } finally {
+      setExporting(null);
+      pendingExportRef.current = null;
+    }
+  }, [selectedProjectId]);
+
   const handleStartOver = useCallback(() => {
     pipeline.reset();
     setStep(1);
@@ -282,6 +339,49 @@ export default function Home() {
 
   return (
     <div className="flex flex-col h-screen overflow-hidden">
+      {/* Project Picker Modal */}
+      {projectPickerOpen && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center">
+          <div className="bg-white rounded-xl shadow-xl w-80 p-5 flex flex-col gap-4">
+            <div>
+              <p className="text-sm font-bold text-[#1e293b]">Select Project</p>
+              <p className="text-xs text-muted mt-0.5">Choose which Planner project to export to.</p>
+            </div>
+            {projectsLoading ? (
+              <p className="text-xs text-muted text-center py-4">Loading projects…</p>
+            ) : projects.length === 0 ? (
+              <p className="text-xs text-red-500 text-center py-4">No projects found.</p>
+            ) : (
+              <select
+                className="w-full border border-border rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-accent"
+                value={selectedProjectId ?? ""}
+                onChange={(e) => setSelectedProjectId(Number(e.target.value))}
+              >
+                <option value="" disabled>— Select a project —</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+            )}
+            <div className="flex gap-2 justify-end">
+              <button
+                onClick={() => { setProjectPickerOpen(false); pendingExportRef.current = null; }}
+                className="px-3 py-1.5 text-xs rounded-lg border border-border hover:bg-surface-2 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handlePolemasterConfirm}
+                disabled={!selectedProjectId || projectsLoading}
+                className="px-3 py-1.5 text-xs rounded-lg bg-accent text-white font-semibold hover:bg-accent/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Export
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <Header
         step={step}
         onBack={step === 3 ? handleStartOver : undefined}

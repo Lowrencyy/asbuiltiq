@@ -28,6 +28,7 @@ export default function RootLayout({
     <html lang="en">
       <body
         className={`${poppins.variable} ${jetbrainsMono.variable} font-sans bg-[#f4f6fb] text-[#1e293b] h-screen overflow-hidden`}
+        suppressHydrationWarning
       >
         {children}
       </body>

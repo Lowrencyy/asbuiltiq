@@ -59,6 +59,7 @@ def pdf_to_dxf_autocad(pdf_path):
     dxf_path = pdf_path.with_suffix(".dxf")
 
     accore_candidates = [
+        r"C:\Program Files\Autodesk\AutoCAD 2027\accoreconsole.exe",
         r"C:\Program Files\Autodesk\AutoCAD 2026\accoreconsole.exe",
         r"C:\Program Files\Autodesk\AutoCAD 2025\accoreconsole.exe",
         r"C:\Program Files\Autodesk\AutoCAD 2024\accoreconsole.exe",
@@ -224,9 +225,11 @@ def _load_easyocr():
             return _easyocr_reader
 
         import easyocr
+        import torch
 
-        print("[ocr] Loading EasyOCR reader (first-time download may take ~30s)...")
-        _easyocr_reader = easyocr.Reader(["en"], gpu=False)
+        _use_gpu = torch.cuda.is_available()
+        print(f"[ocr] Loading EasyOCR reader (gpu={'yes' if _use_gpu else 'no - CUDA not available'})...")
+        _easyocr_reader = easyocr.Reader(["en"], gpu=_use_gpu)
         print("[ocr] EasyOCR ready.")
 
     return _easyocr_reader
@@ -1022,8 +1025,8 @@ def push_to_planner(
                 {
                     "pole_code": pole_code,
                     "pole_name": pole_name,
-                    "map_latitude": pole.get("cy"),
-                    "map_longitude": pole.get("cx"),
+                    "sitemap_x": pole.get("cx"),
+                    "sitemap_y": pole.get("cy"),
                 }
             )
 
@@ -2603,6 +2606,27 @@ def api_export_polemaster():
         import traceback
 
         traceback.print_exc()
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/projects", methods=["GET"])
+def api_get_projects():
+    """Fetch list of projects from the Planner API."""
+    try:
+        from app_python.services.planner_auth import get_projects
+        raw = get_projects()
+        # API returns a plain array; normalize to {id, name} for the frontend
+        if isinstance(raw, list):
+            projects = [
+                {"id": p.get("id"), "name": p.get("project_name") or p.get("name", f"Project {p.get('id')}")}
+                for p in raw
+            ]
+        else:
+            projects = raw
+        print(f"[projects] Fetched {len(projects)} projects")
+        return jsonify({"projects": projects})
+    except Exception as e:
+        import traceback; traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
 

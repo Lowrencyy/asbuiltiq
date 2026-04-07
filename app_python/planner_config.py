@@ -7,12 +7,12 @@ import os
 # Planner API settings
 PLANNER_API_BASE_URL = os.getenv(
     "PLANNER_API_BASE_URL",
-    "https://disguisedly-enarthrodial-kristi.ngrok-free.dev/api/v1",
+    "https://darkseagreen-meerkat-296232.hostingersite.com/api/v1",
 )
 
 # Authentication credentials (set via environment variables)
-PLANNER_EMAIL = os.getenv("PLANNER_EMAIL", "renzo.toledo@telcovantage.com")
-PLANNER_PASSWORD = os.getenv("PLANNER_PASSWORD", "TELCOVANTAGE@2026!")
+PLANNER_EMAIL = os.getenv("PLANNER_EMAIL", "admin@telcovantage.com")
+PLANNER_PASSWORD = os.getenv("PLANNER_PASSWORD", "admin@123!")
 
 # Default project ID to use (set via env or change as needed)
 DEFAULT_PROJECT_ID = int(os.getenv("PLANNER_DEFAULT_PROJECT_ID", "1"))
