@@ -22,6 +22,8 @@ interface Props {
   onAddPole: (name: string) => Promise<void>;
   placingMode: boolean;
   onTogglePlacingMode: () => void;
+  onCheckUncertain: () => void;
+  onCheckAll: () => void;
 }
 
 type SortMode = "name" | "position";
@@ -55,6 +57,8 @@ export default function PolePanel({
   onAddPole,
   placingMode,
   onTogglePlacingMode,
+  onCheckUncertain,
+  onCheckAll,
 }: Props) {
   const [selectedLayers, setSelectedLayers] = useState<string[]>([]);
   const [layerDropdownOpen, setLayerDropdownOpen] = useState(false);
@@ -625,6 +629,46 @@ export default function PolePanel({
                 Clear
               </button>
             )}
+          </div>
+        )}
+
+        {/* Review buttons */}
+        {tags.some((t) => t.source === "stroke") && (
+          <div className="px-3 pt-1 pb-1 flex flex-col gap-1.5">
+            {(() => {
+              const uncertain = tags.filter((t) => t.needs_review && t.source === "stroke");
+              const ocr = tags.filter((t) => t.source === "stroke" && t.ocr_conf !== null);
+              return (
+                <>
+                  {uncertain.length > 0 && (
+                    <button
+                      onClick={onCheckUncertain}
+                      className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold
+                                 rounded-lg border border-[#f59e0b]/50 text-[#b45309] bg-[#fef3c7]/60
+                                 hover:bg-[#fef3c7] transition-colors"
+                    >
+                      <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                        <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+                      </svg>
+                      ⚠ Check {uncertain.length} Uncertain
+                    </button>
+                  )}
+                  {ocr.length > 0 && (
+                    <button
+                      onClick={onCheckAll}
+                      className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold
+                                 rounded-lg border border-border text-muted hover:bg-surface-2 transition-colors"
+                    >
+                      <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                        <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
+                      </svg>
+                      Check All {ocr.length} Readings
+                    </button>
+                  )}
+                </>
+              );
+            })()}
           </div>
         )}
 

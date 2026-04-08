@@ -4,6 +4,7 @@ import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import type { PoleTag } from "../../types";
 import type { FileCache } from "../../hooks/useSessionCache";
 import PolePanel from "./PolePanel";
+import PoleReviewModal from "./PoleReviewModal";
 
 // --- NEW 1: Import the Math Utility ---
 import { isPointInPolygon } from "../../lib/utils";
@@ -75,6 +76,7 @@ export default function PoleLayout({
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [showOnMap, setShowOnMap] = useState(true);
   const [rotations, setRotations] = useState<Record<number, number>>({});
+  const [reviewModal, setReviewModal] = useState<"uncertain" | "all" | null>(null);
 
   // ── Place-pole mode ───────────────────────────────────────────────────────
   // When active, the next canvas click places a new pole at that DXF coordinate.
@@ -322,7 +324,7 @@ export default function PoleLayout({
   }, [pendingName, pendingPlace, onCacheUpdate, scanStatus]);
 
   const handleAddPole = useCallback(
-    async (name: string) => { /* kept for PolePanel prop compatibility */ },
+    async (_name: string) => { /* kept for PolePanel prop compatibility */ },
     [],
   );
 
@@ -614,7 +616,19 @@ export default function PoleLayout({
         onAddPole={handleAddPole}
         placingMode={placingMode}
         onTogglePlacingMode={() => { setPlacingMode((v) => !v); setPendingPlace(null); }}
+        onCheckUncertain={() => setReviewModal("uncertain")}
+        onCheckAll={() => setReviewModal("all")}
       />
+
+      {reviewModal && (
+        <PoleReviewModal
+          tags={visibleTags}
+          onRename={handleRenamePole}
+          onDelete={handleDeletePole}
+          onClose={() => setReviewModal(null)}
+          mode={reviewModal}
+        />
+      )}
 
       <div className="flex-1 relative bg-[#f8fafc] overflow-hidden">
         {/* Placing mode banner */}

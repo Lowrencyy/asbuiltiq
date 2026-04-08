@@ -1467,6 +1467,18 @@ export default function DxfViewer({
     const sy = e.clientY - rect.top;
     const { x, y } = screenToWorld(sx, sy);
     const hitId = findNearestCableSpan(x, y);
+
+    // In pairing/merge mode: double click = add to selection
+    if (pairingModeRef.current) {
+      if (hitId !== null && hitId !== mainPairingSpanId) {
+        if (!pairedSpanIdsRef.current.includes(hitId)) {
+          pairedSpanIdsRef.current = [...pairedSpanIdsRef.current, hitId];
+          setPairedSpanIds(pairedSpanIdsRef.current);
+          redraw();
+        }
+      }
+      return;
+    }
     if (hitId === null) return;
     const targetSpan = cableSpansRef.current.find((s) => s.span_id === hitId);
     if (targetSpan && targetSpan.segments.length > 0) {
@@ -1955,21 +1967,24 @@ export default function DxfViewer({
 
     const hitId = hoveredSpanRef.current;
     if (pairingModeRef.current) {
-      if (hitId !== null && hitId !== mainPairingSpanId) {
-        const current = pairedSpanIdsRef.current;
-        if (current.includes(hitId)) {
-          pairedSpanIdsRef.current = current.filter((id) => id !== hitId);
-        } else {
-          pairedSpanIdsRef.current = [...current, hitId];
-        }
-        setPairedSpanIds(pairedSpanIdsRef.current);
-        redraw();
-      }
+      // In pairing mode: single click just selects for viewing, double click adds (see onDoubleClick)
+      // Do nothing extra here — prevents accidental additions
     } else {
       selectedSpanRef.current = hitId;
       setSelectedSpanId(hitId);
       setPoleConnectMode("idle");
       poleConnectModeRef.current = "idle";
+      redraw();
+    }
+  };
+
+  const onContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    if (!pairingModeRef.current) return;
+    const hitId = hoveredSpanRef.current;
+    if (hitId !== null && hitId !== mainPairingSpanId) {
+      pairedSpanIdsRef.current = pairedSpanIdsRef.current.filter((id) => id !== hitId);
+      setPairedSpanIds(pairedSpanIdsRef.current);
       redraw();
     }
   };
@@ -2329,6 +2344,7 @@ export default function DxfViewer({
         onMouseLeave={onMouseLeave}
         onWheel={onWheel}
         onDoubleClick={onDoubleClick}
+        onContextMenu={onContextMenu}
       />
 
       {!loading && !error && (
@@ -2511,8 +2527,8 @@ export default function DxfViewer({
                     className={`text-[10px] font-normal px-1.5 py-0.5 rounded ${multiAction === "runs" ? "bg-purple-100 text-purple-700" : "bg-blue-100 text-blue-700"}`}
                   >
                     {multiAction === "runs"
-                      ? "Selecting Runs Active"
-                      : "Merge Mode Active"}
+                      ? "Selecting Runs — Double click: add · Right click: remove"
+                      : "Merge Mode — Double click: add · Right click: remove"}
                   </span>
                 )}
               </div>

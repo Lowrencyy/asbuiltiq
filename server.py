@@ -925,9 +925,13 @@ def build_cable_spans(
 def assign_meter_values_to_spans(spans, ocr_results, max_dist=None):
     if not spans:
         return spans
+
+    # If the frontend already sent a meter_value for a span (manual edit or
+    # previously auto-assigned), honour it — only use OCR proximity as a fallback.
     if not ocr_results:
         for s in spans:
-            s["meter_value"] = None
+            if s.get("meter_value") is None:
+                s["meter_value"] = None
         return spans
 
     if max_dist is None:
@@ -937,6 +941,15 @@ def assign_meter_values_to_spans(spans, ocr_results, max_dist=None):
         max_dist = avg_size * 0.5
 
     for span in spans:
+        # Respect any value already set by the frontend (manual edit wins)
+        existing = span.get("meter_value")
+        if existing is not None:
+            try:
+                span["meter_value"] = float(existing)
+            except Exception:
+                pass
+            continue
+
         cx, cy = span["cx"], span["cy"]
         nearest_digit = None
         nearest_dist = float("inf")
@@ -1005,95 +1018,167 @@ def push_to_planner(
         if not node_id:
             node_id = "CAD_NODE"
 
-        # 2. Calculate equipment counts
+        # 2. Build equipment list and counts
         equipment_counts = {"amplifier": 0, "extender": 0, "tsc": 0}
+        equipment_list = []
         for shape in equipment:
             kind = shape.get("kind", "")
+            eq_name = kind_to_equipment_name(kind, shape.get("layer", ""))
             if kind in ("circle", "square", "hexagon"):
                 equipment_counts["tsc"] += 1
             elif kind == "rectangle":
                 equipment_counts["amplifier"] += 1
             elif kind == "triangle":
                 equipment_counts["extender"] += 1
+            equipment_list.append({
+                "equipment_name": eq_name,
+                "kind": kind,
+                "sitemap_x": shape.get("cx"),
+                "sitemap_y": shape.get("cy"),
+                "layer": shape.get("layer", ""),
+            })
+        print(f"[planner] Equipment: {len(equipment_list)} items "
+              f"(tsc={equipment_counts['tsc']}, amp={equipment_counts['amplifier']}, "
+              f"ext={equipment_counts['extender']})")
 
-        # 3. Assign OCR meter values to spans
+        # 3. Assign OCR meter values to spans — only fills in nulls, manual edits preserved
         spans = assign_meter_values_to_spans(spans, ocr_results)
 
-        # 4. Build poles list with sequential codes
+        # 4. Build poles list — every pole gets a unique pole_code regardless of
+        #    whether its name is shared (NPT, PT, PT- are all valid duplicates).
+        #    pole_name_map: pole_name -> list of (pole_code, cx, cy)  for proximity
+        #    resolution when the same name is used by multiple poles.
         poles_list = []
-        pole_code_map = {}  # pole_name -> pole_code
+        pole_name_map: dict = {}   # name -> [(pole_code, cx, cy), ...]
+        pole_id_to_code: dict = {} # pole_id (int) -> pole_code
         pole_counter = 1
 
         for pole in poles:
-            pole_name = (pole.get("corrected_name") or pole.get("name", "")).strip()
-            if not pole_name:
-                continue
-            # Skip duplicates (use first occurrence)
-            if pole_name in pole_code_map:
-                continue
+            raw_name = (pole.get("corrected_name") or pole.get("name", "")).strip()
+            pole_name = raw_name if raw_name else f"POLE_{pole_counter:03d}"
 
             pole_code = f"{pole_counter:03d}"
-            pole_code_map[pole_name] = pole_code
+            cx = pole.get("cx") or 0.0
+            cy = pole.get("cy") or 0.0
+
+            pole_name_map.setdefault(pole_name, []).append((pole_code, cx, cy))
+            pole_id_to_code[pole.get("pole_id")] = pole_code
             pole_counter += 1
 
             poles_list.append(
                 {
                     "pole_code": pole_code,
                     "pole_name": pole_name,
-                    "sitemap_x": pole.get("cx"),
-                    "sitemap_y": pole.get("cy"),
+                    "sitemap_x": cx,
+                    "sitemap_y": cy,
                 }
             )
 
-        print(f"[planner] Built {len(poles_list)} poles for upload")
+        print(f"[planner] Built {len(poles_list)} poles for upload "
+              f"({sum(1 for v in pole_name_map.values() if len(v) > 1)} shared names)")
+
+        # Build a flat list of all poles with coords for position-based fallback
+        all_pole_entries = [(code, cx, cy) for entries in pole_name_map.values() for code, cx, cy in entries]
+
+        def _resolve_pole_code(pole_name: str, endpoint_x: float, endpoint_y: float) -> str:
+            """
+            Resolve a pole name to a pole_code.
+            1. Exact name match — if unique, return it directly.
+            2. Multiple poles with same name — pick nearest to the span endpoint.
+            3. Name not found (e.g. stale name from before a rename) — find the
+               nearest pole in the whole list by position.
+            4. Nothing at all — return "?".
+            """
+            entries = pole_name_map.get(pole_name, [])
+            if entries:
+                if len(entries) == 1:
+                    return entries[0][0]
+                # Disambiguate by proximity to the span endpoint
+                return min(entries, key=lambda e: (e[1] - endpoint_x) ** 2 + (e[2] - endpoint_y) ** 2)[0]
+
+            # Name not in map — could be a stale name from before rename.
+            # Fall back to nearest pole by position (within 10 DXF units).
+            if all_pole_entries and (endpoint_x or endpoint_y):
+                nearest = min(all_pole_entries,
+                              key=lambda e: (e[1] - endpoint_x) ** 2 + (e[2] - endpoint_y) ** 2)
+                dist = ((nearest[1] - endpoint_x) ** 2 + (nearest[2] - endpoint_y) ** 2) ** 0.5
+                if dist < 10.0:
+                    return nearest[0]
+
+            return pole_name or "?"
 
         # 5. Build pole_spans list
         pole_spans = []
-        pole_pair_counts = {}  # Track occurrences for unique span codes
+        pole_pair_counts: dict = {}
         spans_skipped = 0
+        spans_no_pole = 0
 
         for span in spans:
-            from_pole = span.get("from_pole")
-            to_pole = span.get("to_pole")
+            from_pole_name = (span.get("from_pole") or "").strip()
+            to_pole_name   = (span.get("to_pole")   or "").strip()
 
-            # Skip invalid spans
-            if not from_pole or not to_pole:
-                spans_skipped += 1
-                continue
-            if from_pole == to_pole:
-                spans_skipped += 1
-                continue
-            if from_pole not in pole_code_map or to_pole not in pole_code_map:
+            # Skip self-loops
+            if from_pole_name and to_pole_name and from_pole_name == to_pole_name:
                 spans_skipped += 1
                 continue
 
-            from_code = pole_code_map[from_pole]
-            to_code = pole_code_map[to_pole]
+            span_cx = float(span.get("cx") or 0)
+            span_cy = float(span.get("cy") or 0)
 
-            # Generate unique pole_span_code with index for duplicate pairs
+            # Use span bbox endpoints for better pole proximity matching
+            bbox = span.get("bbox") or [span_cx, span_cy, span_cx, span_cy]
+            try:
+                from_x, from_y = float(bbox[0]), float(bbox[1])
+                to_x,   to_y   = float(bbox[2]), float(bbox[3])
+            except (IndexError, TypeError, ValueError):
+                from_x, from_y, to_x, to_y = span_cx, span_cy, span_cx, span_cy
+
+            from_code = _resolve_pole_code(from_pole_name, from_x, from_y)
+            to_code   = _resolve_pole_code(to_pole_name,   to_x,   to_y)
+
+            if not from_pole_name or not to_pole_name:
+                spans_no_pole += 1
+
+            # Use manual/OCR meter_value first; fall back to geometric total_length
+            raw_mv = span.get("meter_value")
+            try:
+                meter_val = float(raw_mv) if raw_mv is not None else None
+            except (TypeError, ValueError):
+                meter_val = None
+            if meter_val is None:
+                try:
+                    meter_val = float(span.get("total_length") or 0) or None
+                except (TypeError, ValueError):
+                    meter_val = None
+            meter_val = meter_val or 0.0
+
+            cable_runs = int(span.get("cable_runs") or 1)
+
+            # Generate unique pole_span_code
             pole_pair = tuple(sorted([from_code, to_code]))
             occurrence = pole_pair_counts.get(pole_pair, 0) + 1
             pole_pair_counts[pole_pair] = occurrence
-
-            if occurrence == 1:
-                pole_span_code = f"{node_id}-{from_code}-{to_code}"
-            else:
-                pole_span_code = f"{node_id}-{from_code}-{to_code}-{occurrence}"
+            span_code_suffix = f"-{occurrence}" if occurrence > 1 else ""
+            pole_span_code = f"{node_id}-{from_code}-{to_code}{span_code_suffix}"
 
             pole_spans.append(
                 {
                     "from_pole_code": from_code,
-                    "to_pole_code": to_code,
+                    "to_pole_code":   to_code,
                     "pole_span_code": pole_span_code,
-                    "length_meters": span.get("meter_value", 0) or 0,
-                    "runs": span.get("cable_runs", 1),
-                    "expected_cable": span.get("meter_value", 0) or 0,
+                    "length_meters":  meter_val,
+                    "runs":           cable_runs,
+                    "expected_cable": meter_val,
                 }
             )
 
+        spans_with_meter = sum(1 for s in pole_spans if s["length_meters"])
         print(
-            f"[planner] Built {len(pole_spans)} pole spans for upload ({spans_skipped} skipped)"
+            f"[planner] Built {len(pole_spans)} pole spans "
+            f"({spans_skipped} self-loops skipped, {spans_no_pole} without pole assignment)"
         )
+        print(f"[planner] Meter values: {spans_with_meter} spans have a value, "
+              f"{len(pole_spans) - spans_with_meter} will upload as 0")
 
         # 6. Build node data
         total_strand_length = sum(s.get("length_meters", 0) for s in pole_spans)
@@ -1113,11 +1198,17 @@ def push_to_planner(
             "node": node_data,
             "poles": poles_list,
             "pole_spans": pole_spans,
+            "equipment": equipment_list,
         }
 
         print(
-            f"[planner] Uploading bulk payload: {len(poles_list)} poles, {len(pole_spans)} spans"
+            f"[planner] Uploading bulk payload: {len(poles_list)} poles, "
+            f"{len(pole_spans)} spans, {len(equipment_list)} equipment items"
         )
+        # Detailed span log for debugging from_pole/to_pole accuracy
+        for s in pole_spans[:5]:
+            print(f"  span {s['pole_span_code']}: {s['from_pole_code']} → {s['to_pole_code']} "
+                  f"| {s['length_meters']}m × {s['runs']} runs")
 
         # 8. Upload via bulk endpoint
         result = auth.bulk_upload(payload)
